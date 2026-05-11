@@ -1,0 +1,169 @@
+# LLM Assistance Log
+
+This document records how I used a large-language-model (LLM) coding
+assistant during this assignment, in compliance with the disclosure
+requirement. It also reflects on what I learned, where I had to push back,
+and where I made judgment calls that the LLM did not.
+
+## Tool Used
+
+- **Claude (Anthropic)** via the free claude.ai chat interface.
+- I treated the LLM as I would treat a senior engineer on chat: ask
+  focused questions, read carefully, run everything myself, and challenge
+  output that did not match what I observed.
+
+## How I Approached the Project
+
+I am still relatively new to Go and had never written a goroutine-and-
+channel pipeline before this assignment. Rather than asking the LLM to
+hand me a finished project, I forced myself to do some upfront reading so
+that I could evaluate whatever it produced:
+
+- The assignment brief, twice, to write out the deliverables in my own
+  words.
+- Amrit Singh's CodeHeim Episode 21 video and the matching
+  go_21_goroutines_pipeline repository on GitHub, read line by line.
+- The Go documentation pages on `flag`, `testing`, and `go test -bench`,
+  plus the Effective Go section on channels and goroutines.
+- The README of `github.com/nfnt/resize` to understand how the original
+  `Resize(500, 500, ...)` call worked.
+
+I also ran the upstream project unmodified before changing anything, just
+to see the four `Success!` lines and inspect the output JPEGs. That gave
+me a baseline to compare my refactor against.
+
+## How I Used the LLM
+
+I used the LLM in three different modes, each with a different level of
+trust:
+
+1. **Explanation and orientation.** When something was unfamiliar — for
+   example, what the difference is between `panic` and returning `error`
+   inside a channel pipeline, or why `b.ResetTimer()` exists in Go
+   benchmarks — I asked the LLM to explain. I then cross-checked the
+   explanation against the official Go documentation before relying on
+   it.
+
+2. **Design feedback.** Before writing the refactor, I posted my three
+   biggest open questions (how to propagate errors through channels,
+   whether to keep one code path or write a separate `RunSequential`,
+   how to test image functions without real files on disk) and asked
+   for thoughts. I read the answer, agreed with some parts, pushed back
+   on others, and only then started writing.
+
+3. **Debugging assistance.** When I hit an error, I copied the exact
+   terminal output back to the LLM. I also told the LLM what I had
+   already tried, so we did not go in circles.
+
+I deliberately did not let the LLM do the work for me. I typed (or copy-
+pasted-and-edited) every file, ran every command myself, and watched the
+program execute. When the LLM and the compiler disagreed, I trusted the
+compiler.
+
+## Decisions I Owned
+
+A handful of design decisions were mine to make. I list them here because
+they are the parts of the project I would defend in a code review.
+
+- **Separate `RunSequential` instead of toggling goroutines off.** My
+  first instinct was a single code path with an `if useGoroutines`
+  switch. The LLM pushed back: an unbuffered-channel pipeline deadlocks
+  the moment you remove the goroutines, because nothing is reading on
+  the other side. I tested that reasoning by sketching the toggle
+  version on paper and confirmed it. I then wrote two clean
+  orchestrators — `RunConcurrent` and `RunSequential` — over the same
+  pure helper functions. This made the benchmark comparison honest
+  (same work, different orchestration) and made `main.go` much easier
+  to read.
+
+- **Error propagation via a field on `Job`, not a separate error
+  channel.** I considered an `errors` channel running parallel to the
+  data channels, but realized I would lose the association between an
+  error and the file that caused it. Adding `Err error` directly to
+  `Job` keeps that pairing intact, and downstream stages can simply
+  check `if job.Err != nil` at the top and forward the job unchanged.
+
+- **Keep `Resize` unchanged; add `ResizeKeepAspect` separately.** The
+  assignment's optional task is to preserve aspect ratio instead of
+  hardcoding 500×500. I could have changed `Resize` to accept a
+  variadic argument, but I wanted the benchmark to compare against the
+  original behavior exactly. A second function controlled by a
+  `-keep-aspect` flag keeps the comparison fair and preserves the
+  signature anyone who watched the CodeHeim video would expect.
+
+- **Auto-create `images/output/` at startup.** The original program
+  fails silently — actually, it `panic`s — if the output directory
+  does not exist. The very first thing my refactor does is
+  `os.MkdirAll("images/output", 0o755)`, with the error checked. Small
+  change, but it eliminates an entire class of "first run fails"
+  surprises.
+
+- **Three repetitions for benchmarks.** `go test -bench=. -count=3` lets
+  me see variance, not just a single point estimate. My three sequential
+  runs came in at 68.58, 68.69, and 68.63 ms — under 0.3% spread — so
+  I am comfortable treating the averages as stable.
+
+## Mistakes the LLM Made (And Catching Them)
+
+This is the section I think is most worth keeping, because it taught me
+the most.
+
+- The LLM's first draft of `main.go` did not include a
+  `os.MkdirAll("images/output", 0o755)` at startup, so the very first
+  run failed with `open images/output/image1.jpeg: no such file or
+  directory`. I caught it because I actually ran the program. **Lesson**:
+  "looks right" is not the same as "runs". Always execute.
+
+- I made a separate mistake of my own that the LLM did not anticipate:
+  I dropped my replacement JPEGs into `images/output/` by accident
+  instead of `images/`. Because the LLM had added proper error
+  propagation, the failure message was precise — four lines of
+  `open images/image1.jpeg: no such file or directory` — and I fixed
+  it in thirty seconds with `mv`. The error-return refactor paid for
+  itself the first time I needed it.
+
+- The LLM's initial suggestion for handling images with non-`.jpeg`
+  extensions was to add a `filepath.Glob` fallback that scans the
+  directory at runtime. I considered this and decided against it for
+  this assignment, because the brief specifies a fixed four-file input.
+  Adding dynamic discovery would have moved the program away from the
+  original CodeHeim shape unnecessarily. **Lesson**: just because the
+  LLM proposes a feature does not mean the project needs it.
+
+- An early draft of the GenAI section in my README read as though the
+  LLM had planned and drafted the entire refactor. On rereading I
+  realized this was both inaccurate and a misrepresentation of the work
+  I actually did. I rewrote the section to describe the LLM's role
+  honestly: design feedback and debugging assistance, with the code
+  and decisions being mine.
+
+## What I Learned
+
+- **Goroutines are not free, and they are not magic.** My benchmark
+  showed a 1.65× speedup, not the 4× one might naively expect from a
+  four-stage pipeline. The reason is that wall-clock time is bounded by
+  the slowest stage — in my case `Resize`, with its Lanczos3
+  interpolation. That intuition (pipeline parallelism is capped by the
+  slowest stage, not the number of stages) is something I will carry
+  into other concurrency work.
+
+- **Same memory, different time.** Sequential and concurrent versions
+  produced essentially identical memory and allocation counts
+  (~38.74 MB and ~1,000,690 allocations per run). The speedup came
+  entirely from CPU parallelism, not from doing less work. That is a
+  much cleaner story than I expected, and it would have been invisible
+  without `-benchmem`.
+
+- **Idiomatic error handling pays off the first time something goes
+  wrong.** The original `panic(err)` would have crashed the whole
+  program on my "images in the wrong folder" mistake. My refactored
+  version told me exactly which four files were missing and continued
+  cleanly. This was the single most concrete payoff of doing the
+  refactor properly instead of taking shortcuts.
+
+- **Modern AI assistants are useful but not authoritative.** They are
+  most valuable when paired with an active reader who runs the code,
+  reads the errors, and pushes back when something does not look right.
+  When I treated the LLM as an oracle, I missed obvious bugs (like the
+  missing `MkdirAll`); when I treated it as a collaborator, I learned
+  faster than I would have alone.
