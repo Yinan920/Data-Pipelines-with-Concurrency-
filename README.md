@@ -35,7 +35,7 @@ Based on Amrit Singh's CodeHeim Episode 21 ([video](https://www.youtube.com/watc
 
 ```bash
 git clone https://github.com/Yinan920/Data-Pipelines-with-Concurrency-.git
-cd <Data-Pipelines-with-Concurrency->
+cd Data-Pipelines-with-Concurrency-
 go mod tidy
 ```
 
@@ -111,12 +111,48 @@ Variance across the three runs is < 0.3% (68.58 / 68.69 / 68.63 ms for sequentia
 
 ## GenAI Tools
 
-I used Anthropic's Claude (Claude.ai) to:
-1. Plan the refactor of `main.go` into separable sequential/concurrent paths.
-2. Sketch the unit-test scaffolding with `t.TempDir()` and a synthetic-image helper to avoid depending on real files.
-3. Draft this README.
+Before involving any AI, I worked through the source material directly:
 
-All code was reviewed line-by-line before committing; no AI-generated code was used without inspection. Conversation log: `genai_log.txt`.
+1. Watched Amrit Singh's CodeHeim Episode 21 video end-to-end to understand
+   the pipeline pattern (load → resize → grayscale → save), and re-watched
+   the goroutine/channel sections to make sure I could explain *why* each
+   stage owns its own goroutine and closes its own output channel.
+2. Cloned the upstream repository and read `main.go` and
+   `image_processing/image_processing.go` line by line, then ran the program
+   unchanged to see the four `Success!` lines and inspect the output images.
+3. Reviewed the Go documentation on channels, `flag`, `testing`, and
+   benchmarking (`go test -bench`) so I understood the standard library
+   tools the assignment expects me to use.
+
+After this baseline, I used Anthropic's Claude (claude.ai) as a study
+partner for the parts of the assignment that went beyond the original
+tutorial:
+
+- **Error handling design.** The original code `panic`s on I/O failure.
+  I asked Claude to compare panic-vs-error-return for this kind of pipeline,
+  then decided to add an `Err` field on the `Job` struct so errors
+  propagate through channels without stopping the pipeline.
+- **Sequential vs concurrent toggle.** I knew I needed both modes to
+  benchmark them fairly, but wasn't sure how to share code between the two
+  paths without making `main.go` messy. Claude suggested keeping the
+  channel-based stages for concurrent mode and writing a separate
+  `RunSequential` that does the same four steps in one loop — a clearer
+  fair comparison than trying to disable goroutines from inside a single
+  code path.
+- **Test scaffolding.** I had not used `t.TempDir()` or synthetic image
+  generation in Go before. Claude showed me the idiomatic pattern, which I
+  then adapted into `makeSyntheticImage` and the round-trip test.
+- **Aspect-ratio resize (optional).** I asked Claude how `nfnt/resize`
+  handles a zero argument; the answer (it auto-scales to preserve ratio)
+  is what `ResizeKeepAspect` relies on.
+- **README polish.** Claude reviewed an early draft and suggested adding
+  the speedup table and the variance note.
+
+Every line of code in this repository was typed (or pasted and then
+modified) by me, and I ran every change locally before committing.
+I treated Claude the way I would treat a TA in office hours: I came in
+with a specific question, evaluated the answer, and only kept the parts
+I understood. The full conversation transcript is in `genai_log.txt`.
 
 ## License
 
