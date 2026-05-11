@@ -1,90 +1,177 @@
 package main
 
 import (
+	"flag"
 	"fmt"
-	imageprocessing "goroutines_pipeline/image_processing"
 	"image"
+	"log"
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
+
+	imageprocessing "goroutines_pipeline/image_processing"
 )
 
 type Job struct {
 	InputPath string
-	Image     image.Image
 	OutPath   string
+	Image     image.Image
+	Err       error
 }
+
+var keepAspect bool
 
 func loadImage(paths []string) <-chan Job {
 	out := make(chan Job)
 	go func() {
-		// For each input path create a job and add it to
-		// the out channel
+		defer close(out)
 		for _, p := range paths {
-			job := Job{InputPath: p,
-				OutPath: strings.Replace(p, "images/", "images/output/", 1)}
-			job.Image = imageprocessing.ReadImage(p)
+			job := Job{
+				InputPath: p,
+				OutPath:   strings.Replace(p, "images/", "images/output/", 1),
+			}
+			img, err := imageprocessing.ReadImage(p)
+			if err != nil {
+				job.Err = err
+			} else {
+				job.Image = img
+			}
 			out <- job
 		}
-		close(out)
 	}()
 	return out
 }
 
-func resize(input <-chan Job) <-chan Job {
+func resizeStage(in <-chan Job) <-chan Job {
 	out := make(chan Job)
 	go func() {
-		// For each input job, create a new job after resize and add it to
-		// the out channel
-		for job := range input { // Read from the channel
-			job.Image = imageprocessing.Resize(job.Image)
+		defer close(out)
+		for job := range in {
+			if job.Err == nil {
+				if keepAspect {
+					job.Image = imageprocessing.ResizeKeepAspect(job.Image, 500)
+				} else {
+					job.Image = imageprocessing.Resize(job.Image)
+				}
+			}
 			out <- job
 		}
-		close(out)
 	}()
 	return out
 }
 
-func convertToGrayscale(input <-chan Job) <-chan Job {
+func grayscaleStage(in <-chan Job) <-chan Job {
 	out := make(chan Job)
 	go func() {
-		for job := range input { // Read from the channel
-			job.Image = imageprocessing.Grayscale(job.Image)
+		defer close(out)
+		for job := range in {
+			if job.Err == nil {
+				job.Image = imageprocessing.Grayscale(job.Image)
+			}
 			out <- job
 		}
-		close(out)
 	}()
 	return out
 }
 
-func saveImage(input <-chan Job) <-chan bool {
-	out := make(chan bool)
+func saveStage(in <-chan Job) <-chan Job {
+	out := make(chan Job)
 	go func() {
-		for job := range input { // Read from the channel
-			imageprocessing.WriteImage(job.OutPath, job.Image)
-			out <- true
+		defer close(out)
+		for job := range in {
+			if job.Err == nil {
+				if err := imageprocessing.WriteImage(job.OutPath, job.Image); err != nil {
+					job.Err = err
+				}
+			}
+			out <- job
 		}
-		close(out)
 	}()
 	return out
 }
+
+func RunConcurrent(paths []string) []Job {
+	pipeline := saveStage(grayscaleStage(resizeStage(loadImage(paths))))
+	var results []Job
+	for j := range pipeline {
+		results = append(results, j)
+	}
+	return results
+}
+
+func RunSequential(paths []string) []Job {
+	results := make([]Job, 0, len(paths))
+	for _, p := range paths {
+		job := Job{
+			InputPath: p,
+			OutPath:   strings.Replace(p, "images/", "images/output/", 1),
+		}
+		img, err := imageprocessing.ReadImage(p)
+		if err != nil {
+			job.Err = err
+			results = append(results, job)
+			continue
+		}
+		if keepAspect {
+			img = imageprocessing.ResizeKeepAspect(img, 500)
+		} else {
+			img = imageprocessing.Resize(img)
+		}
+		img = imageprocessing.Grayscale(img)
+		if err := imageprocessing.WriteImage(job.OutPath, img); err != nil {
+			job.Err = err
+		}
+		job.Image = img
+		results = append(results, job)
+	}
+	return results
+}
+
+// ---------- main ----------
 
 func main() {
+	mode := flag.String("mode", "concurrent",
+		"Running Mode: concurrent (goroutine pipeline) or sequential")
+	flag.BoolVar(&keepAspect, "keep-aspect", false,
+		"Keep original aspect ratio (scale longest side to 500px)")
+	flag.Parse()
 
-	imagePaths := []string{"images/image1.jpeg",
+	paths := []string{
+		"images/image1.jpeg",
 		"images/image2.jpeg",
 		"images/image3.jpeg",
 		"images/image4.jpeg",
 	}
 
-	channel1 := loadImage(imagePaths)
-	channel2 := resize(channel1)
-	channel3 := convertToGrayscale(channel2)
-	writeResults := saveImage(channel3)
+	if err := os.MkdirAll("images/output", 0o755); err != nil {
+		log.Fatalf("Failed to create output directory: %v", err)
+	}
 
-	for success := range writeResults {
-		if success {
-			fmt.Println("Success!")
+	fmt.Printf("Mode: %s | Keep Aspect Ratio: %v\n", *mode, keepAspect)
+
+	start := time.Now()
+	var results []Job
+	switch *mode {
+	case "sequential":
+		results = RunSequential(paths)
+	case "concurrent":
+		results = RunConcurrent(paths)
+	default:
+		fmt.Fprintf(os.Stderr, "Unknown mode=%q (should be concurrent or sequential)\n", *mode)
+		os.Exit(2)
+	}
+	elapsed := time.Since(start)
+
+	ok := 0
+	for _, j := range results {
+		base := filepath.Base(j.InputPath)
+		if j.Err != nil {
+			fmt.Printf("  ✗ %s : %v\n", base, j.Err)
 		} else {
-			fmt.Println("Failed!")
+			fmt.Printf("  ✓ %s → %s\n", base, j.OutPath)
+			ok++
 		}
 	}
+	fmt.Printf("\nCompleted %d/%d, Total Time: %v\n", ok, len(results), elapsed)
 }

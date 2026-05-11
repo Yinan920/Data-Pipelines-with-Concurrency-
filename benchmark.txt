@@ -1,0 +1,12 @@
+goos: darwin
+goarch: arm64
+pkg: goroutines_pipeline
+cpu: Apple M4
+BenchmarkSequential-10    	      15	  68584806 ns/op	38745908 B/op	 1000696 allocs/op
+BenchmarkSequential-10    	      16	  68695484 ns/op	38738386 B/op	 1000680 allocs/op
+BenchmarkSequential-10    	      16	  68634555 ns/op	38737320 B/op	 1000678 allocs/op
+BenchmarkConcurrent-10    	      27	  41465819 ns/op	38738533 B/op	 1000690 allocs/op
+BenchmarkConcurrent-10    	      26	  41583117 ns/op	38738320 B/op	 1000689 allocs/op
+BenchmarkConcurrent-10    	      27	  41615951 ns/op	38738039 B/op	 1000688 allocs/op
+PASS
+ok  	goroutines_pipeline	7.037s
